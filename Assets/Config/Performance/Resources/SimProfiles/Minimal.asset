@@ -21,3 +21,6 @@ MonoBehaviour:
   <ReducedEffects>k__BackingField: 1
   <WaterDetail>k__BackingField: 0
   <Spectator>k__BackingField: 1
+  <SpectatorRenderScale>k__BackingField: 0.5
+  <ShadowDistance>k__BackingField: 80
+  <ShadowCascades>k__BackingField: 1

@@ -62,8 +62,26 @@ namespace Sim.Tests.Performance {
                 Assert.IsTrue(lower.ReducedEffects || !upper.ReducedEffects, pair);
                 Assert.IsTrue(!lower.WaterDetail || upper.WaterDetail, pair);
                 Assert.IsTrue(!lower.Spectator || upper.Spectator, pair);
+                Assert.LessOrEqual(lower.SpectatorRenderScale, upper.SpectatorRenderScale, pair);
                 Assert.GreaterOrEqual(lower.FrameRateCap, Rate(lower.CameraHz) == float.PositiveInfinity
                     ? 0f : lower.CameraHz, $"{s_Tiers[i]} frame cap below its camera rate");
+            }
+        }
+
+        // A spectator render scale below 1 only works through HDRP dynamic resolution, which must
+        // stay software (Vulkan on Mesa has no hardware path) and never force a fixed size, so STP
+        // never switches on and the sensor cameras (allowDynamicResolution off) are untouched.
+        [Test]
+        public void SpectatorScaleHasDynamicResolution() {
+            foreach (string name in s_Tiers) {
+                CraneSimProfile profile = Load(name);
+                if (profile.SpectatorRenderScale >= 1f) continue;
+                var drs = ((HDRenderPipelineAsset)profile.Pipeline).currentPlatformRenderPipelineSettings
+                    .dynamicResolutionSettings;
+                Assert.IsTrue(drs.enabled, $"{name} scales the spectator without dynamic resolution");
+                Assert.AreEqual(UnityEngine.Rendering.DynamicResolutionType.Software, drs.dynResType, name);
+                Assert.IsFalse(drs.forceResolution, name);
+                Assert.LessOrEqual(drs.minPercentage, profile.SpectatorRenderScale * 100f, name);
             }
         }
 

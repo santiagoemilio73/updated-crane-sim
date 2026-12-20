@@ -25,6 +25,20 @@ namespace Sim.Performance {
             public long sampledFrames;
         }
 
+        [Serializable] private sealed class GpuPassResult {
+            public string name;
+            public double meanGpuMillisecondsPerFrame;
+            public long sampledFrames;
+        }
+
+        /// <summary>GPU time of one render sampler (HDRP pass names), --crane-gpu-passes only.</summary>
+        private sealed class GpuPassRecorder {
+            public string Name;
+            public Recorder Recorder;
+            public double TotalNanoseconds;
+            public long Frames;
+        }
+
         [Serializable] private sealed class BodySample {
             public string name;
             public Vector3 position;
@@ -191,6 +205,7 @@ namespace Sim.Performance {
             public DetectionResult detections;
             public ResetProbeResult resetProbe;
             public List<MarkerResult> markers = new();
+            public List<GpuPassResult> gpuPasses = new();
             public List<ValidationSample> validation = new();
         }
 
@@ -243,6 +258,9 @@ namespace Sim.Performance {
         };
 
         private readonly List<MarkerRecorder> recorders = new();
+        private readonly List<GpuPassRecorder> gpuPasses = new();
+        private bool recordGpuPasses;
+        private long measuredFrames;
         private readonly List<ValidationSample> validation = new();
         private readonly Stopwatch wallClock = new();
         private ProfilerRecorder gcAllocRecorder;
@@ -315,6 +333,12 @@ namespace Sim.Performance {
         private void Update() {
             if (!measuring) return;
             foreach (MarkerRecorder recorder in recorders) recorder.Accumulate();
+            measuredFrames++;
+            foreach (GpuPassRecorder pass in gpuPasses)
+                if (pass.Recorder.gpuSampleBlockCount > 0) {
+                    pass.TotalNanoseconds += pass.Recorder.gpuElapsedNanoseconds;
+                    pass.Frames++;
+                }
             if (gcAllocRecorder.Valid) gcAllocatedBytes += gcAllocRecorder.LastValue;
             CaptureGpuTiming();
 
@@ -335,6 +359,7 @@ namespace Sim.Performance {
                 recorders.Add(new MarkerRecorder(marker, ProfilerCategory.Scripts));
             recorders.Add(new MarkerRecorder("Physics.Simulate", ProfilerCategory.Physics));
             gcAllocRecorder = ProfilerRecorder.StartNew(ProfilerCategory.Memory, "GC.Alloc", 1);
+            if (recordGpuPasses) StartGpuPassRecorders();
 
             FrameTimingManager.CaptureFrameTimings();
             OpenValidationStream();
@@ -343,6 +368,23 @@ namespace Sim.Performance {
             processCpuStart = process.TotalProcessorTime;
             wallClock.Restart();
             measuring = true;
+        }
+
+        /// <summary>Every sampler that exists after warm-up (HDRP creates one per render pass) gets a
+        /// recorder; only those that report GPU blocks end up in the result.</summary>
+        private void StartGpuPassRecorders() {
+            if (!SystemInfo.supportsGpuRecorder) {
+                Debug.LogWarning("CRANE_BENCHMARK --crane-gpu-passes: this GPU/API has no GPU recorder.");
+                return;
+            }
+            var names = new List<string>();
+            Sampler.GetNames(names);
+            foreach (string name in names.Distinct()) {
+                Recorder recorder = Recorder.Get(name);
+                if (recorder == null || !recorder.isValid) continue;
+                recorder.enabled = true;
+                gpuPasses.Add(new GpuPassRecorder { Name = name, Recorder = recorder });
+            }
         }
 
         private void CaptureGpuTiming() {
@@ -580,6 +622,16 @@ namespace Sim.Performance {
             }
             recorders.Clear();
             gcAllocRecorder.Dispose();
+            foreach (GpuPassRecorder pass in gpuPasses.Where(p => p.Frames > 0)
+                         .OrderByDescending(p => p.TotalNanoseconds).Take(60))
+                result.gpuPasses.Add(new GpuPassResult {
+                    name = pass.Name,
+                    meanGpuMillisecondsPerFrame = measuredFrames == 0 ? 0 :
+                        pass.TotalNanoseconds / measuredFrames / 1_000_000.0,
+                    sampledFrames = pass.Frames
+                });
+            foreach (GpuPassRecorder pass in gpuPasses) pass.Recorder.enabled = false;
+            gpuPasses.Clear();
 
             string directory = Path.GetDirectoryName(outputPath);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
@@ -617,6 +669,7 @@ namespace Sim.Performance {
             randomSeed = (int)ReadDouble(args, "--crane-seed", randomSeed);
             imageSignatures = !HasFlag("--crane-no-signatures");
             runResetProbe = HasFlag("--crane-reset-probe");
+            recordGpuPasses = HasFlag("--crane-gpu-passes");
             outputPath = ReadString(args, "--crane-output",
                 Path.Combine(Application.persistentDataPath, $"crane-benchmark-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json"));
             validationOutputPath = ReadString(args, "--crane-validation-output",

@@ -535,9 +535,11 @@ namespace Sim.Sensors.Lidar {
         /// <summary>Mark packed points below the water surface as misses (NaN).</summary>
         private void Submerge(byte[] packed, NativeArray<Vector3> points) {
             byte[] nan = BitConverter.GetBytes(float.NaN);
+            // One matrix for the scan instead of a native TransformPoint call per beam (~29k a scan).
+            Matrix4x4 toWorld = transform.localToWorldMatrix;
             for (int i = 0; i < points.Length; i++) {
                 Vector3 local = points[i];
-                if (float.IsNaN(local.x) || transform.TransformPoint(local).y >= WaterLevel) continue;
+                if (float.IsNaN(local.x) || toWorld.MultiplyPoint3x4(local).y >= WaterLevel) continue;
                 Buffer.BlockCopy(nan, 0, packed, i * 12, 4);
             }
         }

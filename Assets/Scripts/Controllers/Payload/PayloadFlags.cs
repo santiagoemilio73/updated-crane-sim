@@ -6,10 +6,11 @@ using UnityEngine.SceneManagement;
 
 namespace Sim.Controllers.Payload {
     /// <summary>
-    /// RoboBoat Task 4 (supply drop) payload, opt-in with <c>--crane-payload</c>: a ball dropper and a
-    /// water gun on the boat, commanded on the same topics as the boat's pin owner (astro_dock tether):
-    /// <c>/pins/ball_dropper</c> and <c>/pins/water_gun</c>, std_msgs/Float64, a switch's 0/1. With the
-    /// flag, the course also gives every supply-drop hull a receiver that logs what reaches it to
+    /// RoboBoat Task 4 (supply drop) payload, opt-in with <c>--crane-payload</c>: the team's ball dropper
+    /// (the CAD part, commanded like MHSeals/ball_dropper_control: <c>/ball_dropper/*</c> services and status,
+    /// see <see cref="BallDropper"/>; also a drop per rising edge on <c>/pins/ball_dropper</c>) and a water gun
+    /// on <c>/pins/water_gun</c> (std_msgs/Float64, a switch's 0/1, as the boat's pin owner astro_dock tether).
+    /// With the flag, the course also gives every supply-drop hull a receiver that logs what reaches it to
     /// states.jsonl, which the referee reads. Without it nothing changes.
     /// Mounts are in the boat's ROS body frame (x forward, y left, z up, metres from the body origin).
     /// </summary>
@@ -21,12 +22,7 @@ namespace Sim.Controllers.Payload {
 
         public static string BallTopic = "/pins/ball_dropper";
         public static string WaterTopic = "/pins/water_gun";
-        public static int Balls = 3;                    // the team's count (mhseals_nav tasks/supply_drop.yaml)
-        // A 1.5 m standoff (supply_drop.yaml) from the hull centre: the chute sits about 0.55 m ahead
-        // of it, so the ball flies about 0.95 m to the target's centre at deck height.
-        public static Vector3 BallMount = new Vector3(0.55f, 0f, 0.30f);
-        public static float BallSpeed = 3.3f;           // m/s at the chute exit
-        public static float BallPitchDeg = 30f;         // above the bow
+        public static DropperSettings Dropper = DropperSettings.Cad();
         // A 3.0 m standoff: about 2.5 m from the nozzle to the target.
         public static Vector3 WaterMount = new Vector3(0.50f, 0f, 0.35f);
         public static float WaterSpeed = 6.5f;          // m/s at the nozzle
@@ -43,18 +39,18 @@ namespace Sim.Controllers.Payload {
             SceneManager.sceneLoaded += OnSceneLoaded;
         }
 
-        /// <summary>The optional settings: --crane-payload-balls N, --crane-ball-topic T,
-        /// --crane-water-topic T, --crane-ball-speed V, --crane-ball-pitch DEG, --crane-water-speed V,
-        /// --crane-water-pitch DEG, --crane-ball-mount x,y,z, --crane-water-mount x,y,z.</summary>
+        /// <summary>The optional settings: --crane-ball-topic T (the pin alias; "none" turns it off),
+        /// --crane-dropper-exit x,y,z (the tube's lower end, ROS body frame), --crane-dropper-pitch DEG,
+        /// --crane-water-topic T, --crane-water-speed V, --crane-water-pitch DEG, --crane-water-mount x,y,z.</summary>
         internal static void Read(string[] args) {
-            Balls = Math.Max(0, (int)ReadFloat(args, "--crane-payload-balls", Balls));
             BallTopic = ReadString(args, "--crane-ball-topic", BallTopic);
+            if (BallTopic == "none") BallTopic = null;
+            Dropper = DropperSettings.Cad();
+            Dropper.ExitRos = ReadVector(args, "--crane-dropper-exit", Dropper.ExitRos);
+            Dropper.PitchDeg = ReadFloat(args, "--crane-dropper-pitch", Dropper.PitchDeg);
             WaterTopic = ReadString(args, "--crane-water-topic", WaterTopic);
-            BallSpeed = ReadFloat(args, "--crane-ball-speed", BallSpeed);
-            BallPitchDeg = ReadFloat(args, "--crane-ball-pitch", BallPitchDeg);
             WaterSpeed = ReadFloat(args, "--crane-water-speed", WaterSpeed);
             WaterPitchDeg = ReadFloat(args, "--crane-water-pitch", WaterPitchDeg);
-            BallMount = ReadVector(args, "--crane-ball-mount", BallMount);
             WaterMount = ReadVector(args, "--crane-water-mount", WaterMount);
         }
 
@@ -66,17 +62,18 @@ namespace Sim.Controllers.Payload {
             }
             GameObject boat = body.gameObject;
             BallDropper dropper = boat.GetComponent<BallDropper>() ?? boat.AddComponent<BallDropper>();
-            dropper.Configure(body, Balls, BallMount, BallSpeed, BallPitchDeg);
+            dropper.Configure(body, Dropper);
             WaterGun gun = boat.GetComponent<WaterGun>() ?? boat.AddComponent<WaterGun>();
             gun.Configure(body, WaterMount, WaterSpeed, WaterPitchDeg, WaterRate, WaterTimeoutS);
             if (!ROSPublisher.TransportSuppressed) {
-                dropper.Subscribe(BallTopic);
+                dropper.Connect(BallTopic);
                 gun.Subscribe(WaterTopic);
             }
             Debug.Log(string.Format(CultureInfo.InvariantCulture,
-                "CRANE_PAYLOAD_FITTED ball_topic={0} water_topic={1} balls={2} ball_speed={3} ball_pitch={4} " +
-                "water_speed={5} water_pitch={6}", BallTopic, WaterTopic, Balls, BallSpeed, BallPitchDeg,
-                WaterSpeed, WaterPitchDeg));
+                "CRANE_PAYLOAD_FITTED dropper=cad services={0}* status={1} pin={2} exit={3:F3},{4:F3},{5:F3} " +
+                "pitch={6} water_topic={7} water_speed={8} water_pitch={9}", BallDropper.ServicePrefix,
+                BallDropper.StatusTopic, BallTopic ?? "none", Dropper.ExitRos.x, Dropper.ExitRos.y, Dropper.ExitRos.z,
+                Dropper.PitchDeg, WaterTopic, WaterSpeed, WaterPitchDeg));
         }
 
         private static string ReadString(string[] args, string key, string fallback) {

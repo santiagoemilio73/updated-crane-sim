@@ -44,7 +44,11 @@ namespace Sim.Performance {
             FrameSettingsField.LensFlareScreenSpace, FrameSettingsField.LensFlareDataDriven,
             FrameSettingsField.SSAO, FrameSettingsField.SSR, FrameSettingsField.SSGI,
             FrameSettingsField.ContactShadows, FrameSettingsField.Volumetrics,
-            FrameSettingsField.VolumetricClouds
+            FrameSettingsField.VolumetricClouds,
+            // No TAA and no motion blur in these tiers, so motion vectors only cost a pass.
+            FrameSettingsField.MotionVectors, FrameSettingsField.ObjectMotionVectors,
+            FrameSettingsField.TransparentsWriteMotionVector, FrameSettingsField.Distortion,
+            FrameSettingsField.SubsurfaceScattering, FrameSettingsField.Transmission
         };
 
         [Serializable] private sealed class Saved {
@@ -71,6 +75,9 @@ namespace Sim.Performance {
             public bool reducedEffects;
             public bool waterDetail;
             public bool spectator;
+            public float spectatorRenderScale;
+            public float shadowDistance;
+            public int shadowCascades;
             public List<string> benchmark;
         }
 
@@ -190,7 +197,7 @@ namespace Sim.Performance {
                 catch (Exception exception) {
                     Fail($"--crane-sim-set '{pair}': {exception.Message}. Fields: FrameRateCap, " +
                         "CameraResolutionScale, CameraHz, DetectionHz, LidarHz, ReducedEffects, " +
-                        "WaterDetail, Spectator.");
+                        "WaterDetail, Spectator, SpectatorRenderScale, ShadowDistance, ShadowCascades.");
                     return source;
                 }
             }
@@ -275,7 +282,9 @@ namespace Sim.Performance {
                 frameRateCap = profile.FrameRateCap,
                 cameraResolutionScale = profile.CameraResolutionScale,
                 reducedEffects = profile.ReducedEffects, waterDetail = profile.WaterDetail,
-                spectator = profile.Spectator
+                spectator = profile.Spectator,
+                spectatorRenderScale = profile.SpectatorRenderScale,
+                shadowDistance = profile.ShadowDistance, shadowCascades = profile.ShadowCascades
             };
             var textures = new HashSet<RenderTexture>();
             foreach (MonoBehaviour component in FindObjectsByType<MonoBehaviour>(
@@ -311,14 +320,62 @@ namespace Sim.Performance {
                             data.renderingPathCustomFrameSettings.SetEnabled(field, false);
                         }
                     }
+            if (profile.ReducedEffects)
+                // Shore terrain: no shadow casting (two-sided by default, drawn again per cascade
+                // and camera), instanced draws, and a coarser LOD; collision is unaffected.
+                foreach (Terrain terrain in FindObjectsByType<Terrain>(FindObjectsInactive.Include)) {
+                    terrain.shadowCastingMode = ShadowCastingMode.Off;
+                    terrain.drawInstanced = true;
+                    terrain.heightmapPixelError = Mathf.Max(terrain.heightmapPixelError, 10f);
+                }
             if (!profile.WaterDetail)
                 foreach (WaterSurface water in FindObjectsByType<WaterSurface>(
                              FindObjectsInactive.Include)) {
                     water.tessellation = false;
                     water.caustics = false;
+                    water.foam = false;
                 }
+            ApplySpectatorRenderScale(profile.SpectatorRenderScale);
+            ApplyShadows(profile.ShadowDistance, profile.ShadowCascades);
             if (!profile.Spectator) CraneRuntimeOptions.DisableSpectatorRendering();
             EmitReport();
+        }
+
+        /// <summary>Renders the window camera(s) below window size through HDRP dynamic resolution
+        /// (FSR 1 upscale, set in the tier's HDRP asset). Sensor cameras draw into RenderTextures
+        /// and keep allowDynamicResolution off, so their images keep their exact size.</summary>
+        private static void ApplySpectatorRenderScale(float scale) {
+            if (scale >= 0.999f) return;
+            var hd = QualitySettings.renderPipeline as HDRenderPipelineAsset ??
+                GraphicsSettings.defaultRenderPipeline as HDRenderPipelineAsset;
+            if (hd == null || !hd.currentPlatformRenderPipelineSettings.dynamicResolutionSettings.enabled) {
+                Debug.LogWarning($"CRANE_SIM_PROFILE SpectatorRenderScale={scale} needs dynamic " +
+                    $"resolution in the HDRP asset ({(hd != null ? hd.name : "none")}); the window " +
+                    "renders at full size.");
+                return;
+            }
+            float percentage = Mathf.Clamp(scale, 0.25f, 1f) * 100f;
+            DynamicResolutionHandler.SetDynamicResScaler(() => percentage,
+                DynamicResScalePolicyType.ReturnsPercentage);
+            foreach (Camera camera in FindObjectsByType<Camera>(FindObjectsInactive.Include))
+                if (camera.targetTexture == null && camera.TryGetComponent(out HDAdditionalCameraData data))
+                    data.allowDynamicResolution = true;
+        }
+
+        /// <summary>Sun shadow distance and cascades through a global volume above the scene's.
+        /// Each cascade redraws every shadow caster for every camera, every frame.</summary>
+        private static void ApplyShadows(float distance, int cascades) {
+            if (distance <= 0f && cascades <= 0) return;
+            var volumeProfile = ScriptableObject.CreateInstance<VolumeProfile>();
+            volumeProfile.name = "CRANE Sim Profile Shadows";
+            HDShadowSettings shadows = volumeProfile.Add<HDShadowSettings>();
+            if (distance > 0f) shadows.maxShadowDistance.Override(distance);
+            if (cascades > 0) shadows.cascadeShadowSplitCount.Override(Mathf.Clamp(cascades, 1, 4));
+            var host = new GameObject("CRANE Sim Profile Shadows");
+            Volume volume = host.AddComponent<Volume>();
+            volume.isGlobal = true;
+            volume.priority = 1000f;
+            volume.sharedProfile = volumeProfile;
         }
 
         /// <summary>A requested rate with no sensor (or no private Hz field) behind it did nothing.</summary>

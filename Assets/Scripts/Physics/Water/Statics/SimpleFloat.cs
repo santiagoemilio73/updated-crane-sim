@@ -1,6 +1,9 @@
 using UnityEngine;
 using UnityEngine.Rendering.HighDefinition;
+using Unity.Collections;
+using Unity.Jobs;
 using Unity.Mathematics;
+using System.Collections.Generic;
 using System.Linq;
 
 #if UNITY_EDITOR
@@ -57,9 +60,17 @@ namespace Sim.Physics.Misc {
         /// <summary>A dynamic body (a moored course buoy the boat can push): height and tilt set in the physics step
         /// through the body, so physics and floating never fight over the transform (that fight was jitter).</summary>
         void FixedUpdate() {
-            if (targetSurface == null) return;
-            if (rb == null) rb = GetComponent<Rigidbody>();
-            if (rb == null || rb.isKinematic) return;
+            try {
+                if (targetSurface == null) return;
+                if (rb == null) rb = GetComponent<Rigidbody>();
+                if (rb == null || rb.isKinematic) return;
+                if (Application.isPlaying) RunBatch();  // no-op after the first floater of this step
+                FloatStep();
+            }
+            finally { batchCount = 0; }                 // batch results serve this step's FixedUpdate only
+        }
+
+        private void FloatStep() {
             Vector3 p = rb.position;
             float target = GetWaterHeight(p) + verticalOffset;
             float y = Mathf.Lerp(p.y, target, 1f - Mathf.Exp(-positionLerpSpeed * Time.fixedDeltaTime));
@@ -136,6 +147,9 @@ namespace Sim.Physics.Misc {
         // search used to return the object's height, so the target (height + verticalOffset)
         // chased itself and every floater drifted by verticalOffset * positionLerpSpeed per second.
         private float GetWaterHeight(Vector3 worldPos) {
+            for (int i = 0; i < batchCount; i++)      // this step's batched search of the same point
+                if (batchPoints[i].Equals(worldPos)) return Record(batchFound[i], batchHeights[i]);
+
             worldPos.y = targetSurface.transform.position.y;
             searchParams.startPositionWS = (float3)worldPos;
             searchParams.targetPositionWS = (float3)worldPos;
@@ -145,20 +159,152 @@ namespace Sim.Physics.Misc {
             searchParams.excludeSimulation = false;
 
             bool found = targetSurface.ProjectPointOnWaterSurface(searchParams, out searchResult);
+            return Record(found, found ? searchResult.projectedPositionWS.y : worldPos.y);
+        }
+
+        private float Record(bool found, float height) {
             if (found) searchOk++; else searchFailed++;
             if (Application.isPlaying && Time.frameCount >= nextStatsFrame) {        // every ~10 s: are floaters floating?
                 nextStatsFrame = Time.frameCount + 600;
                 Debug.Log($"CRANE_SIMPLE_FLOAT searches ok={searchOk} failed={searchFailed}");
             }
-            if (found)
-                return searchResult.projectedPositionWS.y;
-
-            if (!searchFailureLogged && Application.isPlaying) {
+            if (!found && !searchFailureLogged && Application.isPlaying) {
                 searchFailureLogged = true;
                 Debug.LogWarning($"CRANE_SIMPLE_FLOAT_SEARCH_FAILED object={name}; " +
                                  "floaters hold the surface's rest level");
             }
-            return worldPos.y;
+            return height;
+        }
+
+        // ---- One Burst search per physics step for every dynamic floater ----
+        // Each ProjectPointOnWaterSurface call refills the surface's search data and runs the
+        // search in managed (Mono) code; with ~60 moored course objects (5 points each for the
+        // tilting ones) that was hundreds of managed searches per physics step, times several
+        // steps per rendered frame when the frame rate drops. The first floater to run
+        // FixedUpdate in a step searches every floater's points in one HDRP
+        // WaterSimulationSearchJob (the same search, Burst-compiled, as Patch.cs uses). A
+        // floater only takes a batched height for the exact point it would have searched;
+        // anything else falls back to the direct search above.
+        private static readonly List<SimpleFloat> floaters = new();
+        private static readonly List<SimpleFloat> pending = new(), group = new();
+        private static double batchedAt = double.NaN;
+        private const int MaxPoints = 5;
+        private readonly Vector3[] batchPoints = new Vector3[MaxPoints];
+        private readonly float[] batchHeights = new float[MaxPoints];
+        private readonly bool[] batchFound = new bool[MaxPoints];
+        private int batchCount;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetBatch() {
+            floaters.Clear();
+            batchedAt = double.NaN;
+        }
+
+        void OnEnable() { if (Application.isPlaying && !floaters.Contains(this)) floaters.Add(this); }
+
+        void OnDisable() {
+            floaters.Remove(this);
+            batchCount = 0;
+        }
+
+        /// <summary>The points <see cref="FloatStep"/> searches this step (centre; then bow, stern,
+        /// right, left when tilting), by the same expressions, so a batched point matches exactly.</summary>
+        private bool PrepareBatch() {
+            batchCount = 0;
+            if (targetSurface == null || !isActiveAndEnabled) return false;
+            if (rb == null) rb = GetComponent<Rigidbody>();
+            if (rb == null || rb.isKinematic) return false;
+            Vector3 p = rb.position;
+            batchPoints[0] = p;
+            batchCount = 1;
+            if (useRotation) {
+                batchPoints[1] = p + transform.forward * (length / 2f);
+                batchPoints[2] = p - transform.forward * (length / 2f);
+                batchPoints[3] = p + transform.right * (width / 2f);
+                batchPoints[4] = p - transform.right * (width / 2f);
+                batchCount = MaxPoints;
+            }
+            return true;
+        }
+
+        private static void RunBatch() {
+            double now = Time.fixedTimeAsDouble;
+            if (now == batchedAt) return;
+            batchedAt = now;
+            pending.Clear();
+            foreach (SimpleFloat f in floaters)
+                if (f != null && f.PrepareBatch()) pending.Add(f);
+            while (pending.Count > 0) {                 // one search per (surface, deformers) pair; usually one
+                WaterSurface surface = pending[0].targetSurface;
+                bool deform = pending[0].includeDeformers;
+                group.Clear();
+                for (int i = pending.Count - 1; i >= 0; i--)
+                    if (pending[i].targetSurface == surface && pending[i].includeDeformers == deform) {
+                        group.Add(pending[i]);
+                        pending.RemoveAt(i);
+                    }
+                SearchGroup(surface, deform);
+            }
+            group.Clear();
+        }
+
+        private static void SearchGroup(WaterSurface surface, bool deform) {
+            float rest = surface.transform.position.y;
+            int n = 0;
+            foreach (SimpleFloat f in group) n += f.batchCount;
+
+            var data = new WaterSimSearchData();
+            if (!surface.FillWaterSearchData(ref data)) {      // as ProjectPointOnWaterSurface: not found, rest level
+                foreach (SimpleFloat f in group)
+                    for (int i = 0; i < f.batchCount; i++) { f.batchFound[i] = false; f.batchHeights[i] = rest; }
+                return;
+            }
+
+            var targets = new NativeArray<float3>(n, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            var projected = new NativeArray<float3>(n, Allocator.TempJob);
+            var candidates = new NativeArray<float3>(n, Allocator.TempJob);
+            var directions = new NativeArray<float3>(n, Allocator.TempJob);
+            var normals = new NativeArray<float3>(n, Allocator.TempJob);
+            var errors = new NativeArray<float>(n, Allocator.TempJob);
+            var steps = new NativeArray<int>(n, Allocator.TempJob);
+            try {
+                int k = 0;
+                foreach (SimpleFloat f in group)
+                    for (int i = 0; i < f.batchCount; i++) {
+                        Vector3 q = f.batchPoints[i];
+                        q.y = rest;
+                        targets[k++] = (float3)q;
+                    }
+                new WaterSimulationSearchJob {
+                    simSearchData = data,
+                    targetPositionWSBuffer = targets,
+                    startPositionWSBuffer = targets,
+                    maxIterations = 8,
+                    error = 0.01f,
+                    includeDeformation = deform,
+                    excludeSimulation = false,
+                    outputNormal = false,
+                    projectedPositionWSBuffer = projected,
+                    normalWSBuffer = normals,
+                    errorBuffer = errors,
+                    candidateLocationWSBuffer = candidates,
+                    directionBuffer = directions,
+                    stepCountBuffer = steps
+                }.Schedule(n, 16).Complete();
+                k = 0;
+                foreach (SimpleFloat f in group)
+                    for (int i = 0; i < f.batchCount; i++, k++) {
+                        // The job drops the search's bool: a failed (NaN) search leaves both
+                        // positions at their zero default, which a real result never has.
+                        bool found = !(projected[k].Equals(float3.zero) && candidates[k].Equals(float3.zero));
+                        f.batchFound[i] = found;
+                        f.batchHeights[i] = found ? projected[k].y : rest;
+                    }
+            }
+            finally {
+                targets.Dispose(); projected.Dispose(); candidates.Dispose(); directions.Dispose();
+                normals.Dispose(); errors.Dispose(); steps.Dispose();
+            }
         }
     
         private Vector3 GetWaterCurrentDirection(Vector3 worldPos) {

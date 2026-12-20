@@ -10,7 +10,9 @@ using System.Linq;
 namespace Sim.Utils.ROS {
     [AddComponentMenu("")]
     public class ROSPublisher : MonoBehaviour, ICraneEpisodeResettable {
-        public static bool TransportSuppressed =>
+        // Read once: the arguments never change in a process, and this is checked on every
+        // publish (GetCommandLineArgs copies the whole argument array each call).
+        public static bool TransportSuppressed { get; } =
             Environment.GetCommandLineArgs().Contains("--crane-disable-ros") ||
             Environment.GetCommandLineArgs().Contains("--crane-disable-ros-tcp");
         public string topicName { get; set; }

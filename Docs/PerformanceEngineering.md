@@ -83,9 +83,12 @@ edit it in the Inspector (every field has a tooltip):
 | `CameraHz` (RGB and depth; 0 = scene) | scene (15) | 10 | 5 |
 | `DetectionHz` | scene (8) | 5 | 5 |
 | `LidarHz` (72,000 points per scan always; the fusion node needs 10 Hz) | scene (10) | 10 | 10 |
-| `ReducedEffects` (bloom, DoF, motion blur, SSAO, SSR, SSGI, contact shadows, volumetrics off) | off | on | on |
-| `WaterDetail` (tessellation, caustics; render-only) | on | on | off |
+| `ReducedEffects` (bloom, DoF, motion blur, SSAO, SSR, SSGI, contact shadows, volumetrics, motion vectors, distortion, SSS, transmission off; shore terrain casts no shadow, instanced, pixel error 10) | off | on | on |
+| `WaterDetail` (tessellation, caustics, foam; render-only) | on | on | off |
 | `Spectator` (window camera) | on | on | on |
+| `SpectatorRenderScale` (window camera render size, FSR 1 upscale; sensor cameras never scaled) | 1 | 1 | 0.5 |
+| `ShadowDistance` (sun shadows, m; 0 = scene volume, 180) | scene | scene | 80 |
+| `ShadowCascades` (sun shadow cascades; 0 = scene volume, 2) | scene | scene | 1 |
 
 Selection, highest precedence first:
 
@@ -133,6 +136,10 @@ runs with ROS transport off, on an existing X display (not a virtual one). Physi
 | Full | 60 | 5.6 | 1.44 GB | 15 Hz 1280×720 | 10 Hz | yes | yes, 43 fps (cap not held) |
 | Balanced | 30 | 8.1 | 1.19 GB | 10 Hz 640×360 | 10 Hz | yes | yes with the lowered rates, 27 fps (cap not held) |
 | Minimal | 20 | 16.1 | 1.11 GB | 5 Hz 320×180 | 10 Hz | yes | yes, 20 fps |
+
+`SpectatorRenderScale` below 1 uses HDRP dynamic resolution, which is enabled (software, not
+forced, FSR 1 upscale, 25-100%) only in the Balanced and Performant HDRP assets; only cameras
+without a target texture get `allowDynamicResolution`, so robot camera images keep their size.
 
 Uncapped capacity (GPU ms per frame, full CPU): Full 3.12, Balanced 1.63, Minimal 1.35. Single
 knobs from Full: reduced effects 2.04, half resolution 2.54, water detail off 2.89, spectator off
@@ -323,6 +330,7 @@ Useful arguments:
 | `--crane-disable-detections` | Disable simulated detection publishing only |
 | `--crane-detection-visibility-validation` | Run the clear/centre-occluded/fully-occluded adaptive visibility fixture and exit |
 | `--crane-detection-visibility-validation-output PATH` | Write the visibility fixture result as machine-readable JSON |
+| `--crane-gpu-passes` | Benchmark only: add the mean GPU ms per frame of every render sampler (HDRP pass) to the result's `gpuPasses` |
 | `--crane-disable-lidar-debug-rays` | Disable editor/debug ray drawing without changing LiDAR acquisition or messages; implied by both training profiles |
 | `--crane-record PATH` | Stream a versioned authoritative episode plus `PATH.index` |
 | `--crane-record-flush-ticks N` | Flush replay chunks/index every N physics ticks (default 50) |

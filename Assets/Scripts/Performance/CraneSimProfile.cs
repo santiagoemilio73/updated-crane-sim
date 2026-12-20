@@ -36,15 +36,30 @@ namespace Sim.Performance {
         public float LidarHz { get; private set; }
 
         [field: SerializeField, Tooltip("Turn off bloom, depth of field, motion blur, SSAO, SSR, " +
-            "SSGI, contact shadows and volumetrics on every camera.")]
+            "SSGI, contact shadows, volumetrics, motion vectors, distortion, subsurface " +
+            "scattering and transmission on every camera.")]
         public bool ReducedEffects { get; private set; }
 
-        [field: SerializeField, Tooltip("Water tessellation and caustics. Render-only: buoyancy " +
+        [field: SerializeField, Tooltip("Water tessellation, caustics and foam. Render-only: buoyancy " +
             "reads the same water simulation either way.")]
         public bool WaterDetail { get; private set; } = true;
 
         [field: SerializeField, Tooltip("Render the spectator (window) camera. Off leaves only the " +
             "robot sensor cameras rendering.")]
         public bool Spectator { get; private set; } = true;
+
+        [field: SerializeField, Tooltip("Resolution of the spectator (window) camera as a fraction " +
+            "of the window, upscaled with FSR 1 to fill it. 1 renders at full size. Needs dynamic " +
+            "resolution enabled in the tier's HDRP asset. Robot sensor cameras are never scaled."),
+         Range(0.25f, 1f)]
+        public float SpectatorRenderScale { get; private set; } = 1f;
+
+        [field: SerializeField, Tooltip("Sun shadow distance in metres for every camera; 0 keeps " +
+            "the scene volume's value."), Range(0f, 500f)]
+        public float ShadowDistance { get; private set; }
+
+        [field: SerializeField, Tooltip("Sun shadow cascades (1-4) for every camera; each one " +
+            "draws the shadow casters again. 0 keeps the scene volume's value."), Range(0, 4)]
+        public int ShadowCascades { get; private set; }
     }
 }
